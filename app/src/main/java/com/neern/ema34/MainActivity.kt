@@ -164,7 +164,18 @@ private fun Ema34App(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("NIFTY", "SENSEX").forEach {
-                    FilterChip(selected = market == it, onClick = { market = it }, label = { Text(it) })
+                    FilterChip(selected = market == it, onClick = {
+                        if (market != it) {
+                            market = it
+                            expiries = emptyList()
+                            selectedExpiry = ""
+                            contracts = emptyList()
+                            selectedContract = null
+                            candles = emptyList()
+                            result = null
+                            importStatus = "Select an expiry and download $it history"
+                        }
+                    }, label = { Text(it) })
                 }
                 Spacer(Modifier.weight(1f))
                 Pill("ONLINE BACKTEST", Green)

@@ -218,6 +218,10 @@ private fun Ema34App(
                                 selectedExpiry = expiries.firstOrNull().orEmpty()
                                 contracts = emptyList()
                                 selectedContract = null
+                                expiries.firstOrNull()?.let { expiry ->
+                                    val expiryDate = LocalDate.parse(expiry)
+                                    syncConfig = syncConfig.copy(fromDate = expiryDate.minusDays(5).toString(), toDate = expiryDate.toString(), expiry = expiry)
+                                }
                                 syncStatus = "Found ${expiries.size} available expired expiries"
                             } else syncStatus = attempt.exceptionOrNull()?.message ?: "Expiry discovery failed"
                             syncing = false
@@ -237,6 +241,10 @@ private fun Ema34App(
                             if (attempt.isSuccess) {
                                 contracts = attempt.getOrThrow()
                                 selectedContract = contracts.firstOrNull()
+                                selectedContract?.let { contract ->
+                                    lotSize = contract.lotSize.toString()
+                                    syncConfig = syncConfig.copy(optionType = contract.optionType, strike = contract.strike.toString(), expiry = contract.expiry)
+                                }
                                 syncStatus = "Loaded ${contracts.size} option contracts for $selectedExpiry"
                             } else syncStatus = attempt.exceptionOrNull()?.message ?: "Contract discovery failed"
                             syncing = false

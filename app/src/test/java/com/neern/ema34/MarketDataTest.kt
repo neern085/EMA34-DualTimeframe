@@ -52,4 +52,27 @@ class MarketDataTest {
         }
         assertTrue(result.isFailure)
     }
+    @Test
+    fun csvEncodeAndReadRoundTripPreservesMarketRows() {
+        val source = listOf(
+            MarketCandle(LocalDateTime.parse("2026-12-23T09:15:00"), 100.0, 105.0, 99.0, 104.0, 500.0,
+                InstrumentSide.UNDERLYING, "NIFTY"),
+            MarketCandle(LocalDateTime.parse("2026-12-23T09:15:00"), 120.0, 124.0, 118.0, 122.0, 250.0,
+                InstrumentSide.OPTION, "NIFTY", "CE", 26000.0, "2026-12-24")
+        )
+        val encoded = CsvMarketData.encode(source)
+        val restored = CsvMarketData.read(ByteArrayInputStream(encoded.toByteArray()))
+        assertEquals(2, restored.candles.size)
+        assertEquals(source[0].close, restored.candles[0].close, 0.0001)
+        assertEquals(source[1].optionType, restored.candles[1].optionType)
+        assertEquals(source[1].strike!!, restored.candles[1].strike!!, 0.0001)
+    }
+
+    @Test
+    fun backtestRejectsMissingUnderlyingOrOptionHistory() {
+        val candle = MarketCandle(LocalDateTime.parse("2026-12-23T09:15:00"), 100.0, 105.0, 99.0, 104.0, 500.0)
+        val failure = runCatching { BacktestEngine.run(listOf(candle)) }
+        assertTrue(failure.isFailure)
+    }
+
 }

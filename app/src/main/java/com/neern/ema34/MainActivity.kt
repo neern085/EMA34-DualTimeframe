@@ -113,6 +113,10 @@ private fun Ema34App(
     var syncConfig by remember { mutableStateOf(initialConfig) }
     var syncing by remember { mutableStateOf(false) }
     var syncStatus by remember { mutableStateOf("") }
+    var expiries by remember { mutableStateOf(emptyList<String>()) }
+    var selectedExpiry by remember { mutableStateOf("") }
+    var contracts by remember { mutableStateOf(emptyList<ExpiredOptionContract>()) }
+    var selectedContract by remember { mutableStateOf<ExpiredOptionContract?>(null) }
     val scope = rememberCoroutineScope()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -163,7 +167,7 @@ private fun Ema34App(
                     FilterChip(selected = market == it, onClick = { market = it }, label = { Text(it) })
                 }
                 Spacer(Modifier.weight(1f))
-                Pill("OFFLINE RESEARCH", Amber)
+                Pill("ONLINE BACKTEST", Green)
             }
             when (tab) {
                 Tab.OVERVIEW -> Overview(market, candles, importStatus, result)
@@ -185,24 +189,75 @@ private fun Ema34App(
                     }
                 )
                 Tab.DATA -> DataScreen(
-                    candles, importStatus, errors, token, syncConfig, syncing, syncStatus,
-                    onImport = { picker.launch(arrayOf("text/*", "text/csv", "application/csv")) },
+                    candles = candles, status = importStatus, errors = errors, token = token,
+                    market = market, config = syncConfig, syncing = syncing, syncStatus = syncStatus,
+                    expiries = expiries, selectedExpiry = selectedExpiry, contracts = contracts,
+                    selectedContract = selectedContract,
+                    onDiscoverExpiries = {
+                        scope.launch {
+                            syncing = true
+                            syncStatus = "Discovering Upstox Plus expiries..."
+                            val attempt = runCatching {
+                                withContext(Dispatchers.IO) {
+                                    UpstoxPlusClient.getExpiries(token, UpstoxPlusClient.underlyingKey(market))
+                                }
+                            }
+                            if (attempt.isSuccess) {
+                                expiries = attempt.getOrThrow()
+                                selectedExpiry = expiries.firstOrNull().orEmpty()
+                                contracts = emptyList()
+                                selectedContract = null
+                                syncStatus = "Found ${expiries.size} available expired expiries"
+                            } else syncStatus = attempt.exceptionOrNull()?.message ?: "Expiry discovery failed"
+                            syncing = false
+                        }
+                    },
+                    onLoadContracts = {
+                        scope.launch {
+                            syncing = true
+                            syncStatus = "Loading expired option contracts..."
+                            val attempt = runCatching {
+                                withContext(Dispatchers.IO) {
+                                    UpstoxPlusClient.getExpiredOptionContracts(
+                                        token, UpstoxPlusClient.underlyingKey(market), selectedExpiry
+                                    )
+                                }
+                            }
+                            if (attempt.isSuccess) {
+                                contracts = attempt.getOrThrow()
+                                selectedContract = contracts.firstOrNull()
+                                syncStatus = "Loaded ${contracts.size} option contracts for $selectedExpiry"
+                            } else syncStatus = attempt.exceptionOrNull()?.message ?: "Contract discovery failed"
+                            syncing = false
+                        }
+                    },
+                    onSelectExpiry = {
+                        selectedExpiry = it
+                        contracts = emptyList()
+                        selectedContract = null
+                    },
+                    onSelectContract = { selectedContract = it },
+                    onDateFrom = { syncConfig = syncConfig.copy(fromDate = it) },
+                    onDateTo = { syncConfig = syncConfig.copy(toDate = it) },
                     onFetch = {
                         scope.launch {
                             syncing = true
-                            syncStatus = "Contacting Upstox historical data API..."
+                            syncStatus = "Fetching underlying + expired option candles..."
                             val attempt = runCatching {
                                 withContext(Dispatchers.IO) {
+                                    val contract = selectedContract ?: error("Load contracts and select an option first.")
                                     val from = LocalDate.parse(syncConfig.fromDate)
                                     val to = LocalDate.parse(syncConfig.toDate)
+                                    require(!to.isBefore(from)) { "End date must be on or after start date." }
+                                    require(from <= LocalDate.parse(contract.expiry)) {
+                                        "Start date must not be after the selected contract expiry."
+                                    }
                                     val spot = UpstoxDataClient.fetchHistorical(
-                                        token, syncConfig.spotInstrumentKey, from, to,
-                                        InstrumentSide.UNDERLYING, syncConfig.symbol
+                                        token, UpstoxPlusClient.underlyingKey(market), from, to,
+                                        InstrumentSide.UNDERLYING, market
                                     )
-                                    val option = UpstoxDataClient.fetchHistorical(
-                                        token, syncConfig.optionInstrumentKey, from, to,
-                                        InstrumentSide.OPTION, syncConfig.symbol, syncConfig.optionType,
-                                        syncConfig.strike.toDoubleOrNull(), syncConfig.expiry
+                                    val option = UpstoxPlusClient.fetchExpiredOptionCandles(
+                                        token, contract, from, to, market
                                     )
                                     spot.candles + option.candles
                                 }
@@ -211,13 +266,11 @@ private fun Ema34App(
                                 val data = attempt.getOrThrow()
                                 candles = data
                                 persistFetched(data)
-                                importStatus = "Fetched and saved ${data.size} candles"
-                                syncStatus = "Historical sync complete"
+                                importStatus = "Downloaded and saved ${data.size} online candles"
+                                syncStatus = "Online historical data download complete"
                                 errors = emptyList()
                                 result = null
-                            } else {
-                                syncStatus = attempt.exceptionOrNull()?.message ?: "Upstox sync failed"
-                            }
+                            } else syncStatus = attempt.exceptionOrNull()?.message ?: "Upstox download failed"
                             syncing = false
                         }
                     }
@@ -395,96 +448,138 @@ private fun Results(r: BacktestResult) {
 @Composable
 private fun DataScreen(
     candles: List<MarketCandle>, status: String, errors: List<String>, token: String,
-    config: UpstoxSyncConfig, syncing: Boolean, syncStatus: String,
-    onImport: () -> Unit, onFetch: () -> Unit
+    market: String, config: UpstoxSyncConfig, syncing: Boolean, syncStatus: String,
+    expiries: List<String>, selectedExpiry: String, contracts: List<ExpiredOptionContract>,
+    selectedContract: ExpiredOptionContract?,
+    onDiscoverExpiries: () -> Unit, onLoadContracts: () -> Unit,
+    onSelectExpiry: (String) -> Unit, onSelectContract: (ExpiredOptionContract) -> Unit,
+    onDateFrom: (String) -> Unit, onDateTo: (String) -> Unit, onFetch: () -> Unit
 ) {
-    Section("HISTORICAL MARKET DATA", "CSV import • private local storage")
+    var expiryMenu by remember { mutableStateOf(false) }
+    var contractMenu by remember { mutableStateOf(false) }
+    Section("UPSTOX PLUS • ONLINE DATA", "Automatic instrument discovery • expired options • historical backtesting")
     Panel {
-        Text("UPSTOX HISTORICAL SYNC", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-        Text("Fetch spot + option history", color = MainText, fontWeight = FontWeight.Bold)
-        Text("Configure the instrument keys, date range and encrypted access token in Settings. One option contract is fetched per run.", color = Muted, fontSize = 10.sp)
-        Button(onClick = onFetch, enabled = !syncing && token.isNotBlank() && config.spotInstrumentKey.isNotBlank() && config.optionInstrumentKey.isNotBlank(), modifier = Modifier.fillMaxWidth().height(44.dp), shape = RoundedCornerShape(12.dp)) {
-            Text(if (syncing) "SYNC IN PROGRESS..." else "SYNC FROM UPSTOX", fontWeight = FontWeight.Bold)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("BROKER CONNECTION", color = MainText, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+            Pill(if (token.isNotBlank()) "TOKEN SAVED" else "TOKEN REQUIRED", if (token.isNotBlank()) Green else Amber)
         }
-        if (syncStatus.isNotBlank()) Text(syncStatus, color = if (syncStatus.contains("complete", true) || syncStatus.contains("saved", true)) Green else Amber, fontSize = 9.sp)
+        Text("Market: $market  •  Underlying key is resolved automatically", color = Muted, fontSize = 10.sp)
+        Button(onClick = onDiscoverExpiries, enabled = !syncing && token.isNotBlank(), modifier = Modifier.fillMaxWidth().height(46.dp)) {
+            Text(if (syncing) "CONNECTING..." else "1  •  DISCOVER AVAILABLE EXPIRIES", fontWeight = FontWeight.Bold)
+        }
+        Text("Upstox Plus expired-instrument API returns the expiry dates currently available for this underlying.", color = Muted, fontSize = 9.sp)
+        if (expiries.isNotEmpty()) {
+            Text("SELECT EXPIRY", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+            Box {
+                OutlinedButton(onClick = { expiryMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (selectedExpiry.isBlank()) "Choose expiry" else selectedExpiry)
+                }
+                DropdownMenu(expanded = expiryMenu, onDismissRequest = { expiryMenu = false }, modifier = Modifier.heightIn(max = 320.dp)) {
+                    expiries.forEach { expiry ->
+                        DropdownMenuItem(text = { Text(expiry) }, onClick = {
+                            onSelectExpiry(expiry)
+                            expiryMenu = false
+                        })
+                    }
+                }
+            }
+            Button(onClick = onLoadContracts, enabled = !syncing && selectedExpiry.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+                Text("2  •  LOAD CE / PE STRIKES")
+            }
+        }
+        if (contracts.isNotEmpty()) {
+            Text("SELECT OPTION CONTRACT", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+            Box {
+                OutlinedButton(onClick = { contractMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(selectedContract?.displayLabel ?: "Choose strike and CE / PE", maxLines = 1)
+                }
+                DropdownMenu(expanded = contractMenu, onDismissRequest = { contractMenu = false }, modifier = Modifier.heightIn(max = 380.dp)) {
+                    contracts.forEach { contract ->
+                        DropdownMenuItem(text = {
+                            Column {
+                                Text(contract.tradingSymbol, fontWeight = FontWeight.SemiBold)
+                                Text("Strike ${fmt(contract.strike)} • ${contract.optionType} • lot ${contract.lotSize}", color = Muted, fontSize = 10.sp)
+                            }
+                        }, onClick = {
+                            onSelectContract(contract)
+                            contractMenu = false
+                        })
+                    }
+                }
+            }
+            Text("${contracts.size} contracts discovered for $selectedExpiry", color = Green, fontSize = 9.sp)
+        }
     }
+    Section("BACKTEST DATE WINDOW", "Enter a range supported by the selected expired contract")
     Panel {
-        Text("Import 1-minute OHLCV history", color = MainText, fontWeight = FontWeight.Bold)
-        Text("Select one CSV containing underlying index candles and a single option contract. The file is saved privately and restored on the next launch.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
-        Button(onClick = onImport, modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(12.dp)) { Text("SELECT CSV FILE", fontWeight = FontWeight.Bold) }
-        Text(status, color = if (candles.isNotEmpty()) Green else Muted, fontSize = 10.sp)
+        Field("From date (YYYY-MM-DD)", config.fromDate, onDateFrom)
+        Field("To date (YYYY-MM-DD)", config.toDate, onDateTo)
+        Text("Expired 1-minute candles include OHLC, volume and open interest. Underlying candles are fetched automatically for the same dates.", color = Muted, fontSize = 9.sp, lineHeight = 14.sp)
+        Button(
+            onClick = onFetch,
+            enabled = !syncing && token.isNotBlank() && selectedContract != null && config.fromDate.isNotBlank() && config.toDate.isNotBlank(),
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            shape = RoundedCornerShape(12.dp)
+        ) { Text(if (syncing) "DOWNLOADING..." else "3  •  DOWNLOAD DATA FOR BACKTEST", fontWeight = FontWeight.Bold) }
+        if (syncStatus.isNotBlank()) Text(syncStatus, color = if (syncStatus.contains("complete", true) || syncStatus.contains("Loaded", true) || syncStatus.contains("Found", true)) Green else Amber, fontSize = 9.sp)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Metric("TOTAL", candles.size.toString(), "Rows", Modifier.weight(1f))
-        Metric("SPOT", candles.count { it.side == InstrumentSide.UNDERLYING }.toString(), "Underlying", Modifier.weight(1f))
-        Metric("OPTION", candles.count { it.side == InstrumentSide.OPTION }.toString(), "Premium", Modifier.weight(1f))
+        Metric("TOTAL CANDLES", candles.size.toString(), "Online dataset", Modifier.weight(1f))
+        Metric("UNDERLYING", candles.count { it.side == InstrumentSide.UNDERLYING }.toString(), market, Modifier.weight(1f))
+        Metric("OPTION", candles.count { it.side == InstrumentSide.OPTION }.toString(), "Selected contract", Modifier.weight(1f))
     }
-    Panel {
-        Text("CSV COLUMN FORMAT", color = MainText, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-        Text("Required: timestamp, open, high, low, close, volume", color = Accent, fontSize = 10.sp)
-        Text("Optional: side, symbol, option_type, strike, expiry", color = Accent, fontSize = 10.sp)
-        Text("side = UNDERLYING or OPTION. Time is interpreted as IST local time. Format: yyyy-MM-dd HH:mm:ss. Use aligned completed 1-minute candles.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
-    }
-    if (errors.isNotEmpty()) Panel { Text("Import warnings", color = Amber); errors.take(12).forEach { Text(it, color = Red, fontSize = 9.sp) } }
     if (candles.isNotEmpty()) Panel {
-        Text("DATA COVERAGE", color = MainText, fontWeight = FontWeight.Bold, fontSize = 10.sp)
-        Text("${candles.minOf { it.time }.toString().take(16)} to ${candles.maxOf { it.time }.toString().take(16)}", color = Muted, fontSize = 10.sp)
-        Text("${candles.map { it.time.toLocalDate() }.distinct().size} trading dates", color = Muted, fontSize = 10.sp)
-    }
+        Text("DATASET READY", color = Green, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+        Text(status, color = MainText, fontSize = 10.sp)
+        Text("${candles.minOf { it.time }} → ${candles.maxOf { it.time }}", color = Muted, fontSize = 9.sp)
+        val oiRows = candles.count { it.side == InstrumentSide.OPTION && it.openInterest != null }
+        Text("Option OI values: $oiRows", color = Muted, fontSize = 9.sp)
+    } else Empty("No online dataset loaded", "Connect Upstox, discover expiry dates, load the option contracts, select a contract and download its historical candles.")
+    if (errors.isNotEmpty()) Panel { Text("Data warnings", color = Amber); errors.take(8).forEach { Text(it, color = Red, fontSize = 9.sp) } }
 }
-
+ 
 @Composable
 private fun SettingsScreen(
     token: String, onToken: (String) -> Unit,
     config: UpstoxSyncConfig, onConfig: (UpstoxSyncConfig) -> Unit,
     onSaveToken: () -> Unit, onClearToken: () -> Unit, onSaveConfig: () -> Unit, status: String
 ) {
-    Section("UPSTOX CONNECTION", "Personal account • token encrypted with Android Keystore")
+    Section("UPSTOX PLUS CONNECTION", "Token encrypted locally with Android Keystore")
     Panel {
-        Text("ACCESS TOKEN", color = MainText, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+        Text("UPSTOX ACCESS TOKEN", color = MainText, fontWeight = FontWeight.Bold, fontSize = 11.sp)
         OutlinedTextField(
             value = token, onValueChange = onToken, modifier = Modifier.fillMaxWidth(),
-            singleLine = true, label = { Text("Paste Upstox access token") },
+            singleLine = true, label = { Text("Paste your Upstox access token") },
             visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation()
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = onSaveToken, enabled = token.isNotBlank(), modifier = Modifier.weight(1f)) { Text("SAVE TOKEN") }
             OutlinedButton(onClick = onClearToken, modifier = Modifier.weight(1f)) { Text("CLEAR") }
         }
-        Text("Token is encrypted locally. Upstox OAuth authorization-code exchange requires a trusted server; this app accepts the short-lived access token generated through your own Upstox app.", color = Muted, fontSize = 9.sp, lineHeight = 14.sp)
+        Text("No instrument keys or option symbols need to be entered. The app discovers NIFTY / SENSEX underlyings, expired expiries, option strikes and CE/PE contracts directly from Upstox APIs.", color = Muted, fontSize = 9.sp, lineHeight = 14.sp)
     }
-    Section("HISTORICAL DATA MAPPING", "Instrument keys must match Upstox instrument master")
+    Section("DEFAULT BACKTEST WINDOW", "You can change dates in the Data tab before downloading")
     Panel {
-        Field("Underlying instrument key", config.spotInstrumentKey, { onConfig(config.copy(spotInstrumentKey = it)) })
-        Field("Option instrument key", config.optionInstrumentKey, { onConfig(config.copy(optionInstrumentKey = it)) })
-        Field("Underlying symbol", config.symbol, { onConfig(config.copy(symbol = it)) })
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Field("Option type CE / PE", config.optionType, { onConfig(config.copy(optionType = it.uppercase())) })
-            Field("Strike", config.strike, { onConfig(config.copy(strike = it)) })
-        }
-        Field("Expiry (YYYY-MM-DD)", config.expiry, { onConfig(config.copy(expiry = it)) })
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Field("From date", config.fromDate, { onConfig(config.copy(fromDate = it)) })
-            Field("To date", config.toDate, { onConfig(config.copy(toDate = it)) })
-        }
-        Button(onClick = onSaveConfig, modifier = Modifier.fillMaxWidth()) { Text("SAVE DATA SETTINGS") }
+        Field("From date (YYYY-MM-DD)", config.fromDate, { onConfig(config.copy(fromDate = it)) })
+        Field("To date (YYYY-MM-DD)", config.toDate, { onConfig(config.copy(toDate = it)) })
+        Button(onClick = onSaveConfig, modifier = Modifier.fillMaxWidth()) { Text("SAVE DATE DEFAULTS") }
         if (status.isNotBlank()) Text(status, color = Green, fontSize = 9.sp)
     }
-    Section("SYSTEM STATUS", "Current feature availability")
+    Section("SYSTEM CAPABILITIES", "Historical research only • no trading")
     Panel {
-        StateRow("EMA34 / VWAP calculations", "Available", Green)
-        StateRow("CSV import + local persistence", "Available", Green)
-        StateRow("Upstox V3 historical candles", "Available with token + instrument keys", Green)
-        StateRow("Backtest engine", "Bar-based model", Amber)
-        StateRow("Live market streaming", "Not implemented", Amber)
-        StateRow("Broker order execution", "Disabled", Red)
+        StateRow("Upstox Plus expiry discovery", "Automatic API lookup", Green)
+        StateRow("Expired option contract discovery", "Automatic strike / CE / PE mapping", Green)
+        StateRow("Expired option OHLC + volume + OI", "Historical candle API", Green)
+        StateRow("Underlying index history", "Fetched automatically", Green)
+        StateRow("Historical backtest", "Bar-based model", Amber)
+        StateRow("Live streaming / broker orders", "Not part of this app", Red)
     }
     Panel {
-        Text("SECURITY & TRADING SAFETY", color = MainText, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-        Text("Never paste your client secret here. Only an access token is stored, encrypted using the Android Keystore. Tokens expire and must be renewed through Upstox OAuth. No broker orders are placed by this app.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
+        Text("IMPORTANT DATA LIMITS", color = Amber, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+        Text("Upstox documents the expired-expiry discovery endpoint as covering up to six months of historical expiries. Expired 1-minute candle history also has endpoint-specific retrieval limits. The app reports API errors rather than inventing missing history. No client secret is stored, and no orders can be placed.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
     }
 }
-
+ 
 @Composable
 private fun StateRow(title: String, state: String, color: Color) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

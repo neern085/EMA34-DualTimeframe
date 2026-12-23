@@ -46,7 +46,8 @@ object CsvMarketData {
                         close = number("close"), volume = number("volume"), side = side,
                         symbol = cell("symbol"), optionType = cell("option_type").uppercase(),
                         strike = cell("strike").takeIf { it.isNotBlank() }?.toDouble(),
-                        expiry = cell("expiry")
+                        expiry = cell("expiry"),
+                        openInterest = cell("open_interest").takeIf { it.isNotBlank() }?.toDouble()
                     )
                 } catch (e: Exception) {
                     skipped++
@@ -59,14 +60,14 @@ object CsvMarketData {
 
     fun encode(candles: List<MarketCandle>): String {
         val formatter = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
-        val out = StringBuilder("timestamp,open,high,low,close,volume,side,symbol,option_type,strike,expiry\n")
+        val out = StringBuilder("timestamp,open,high,low,close,volume,side,symbol,option_type,strike,expiry,open_interest\n")
         candles.sortedBy { it.time }.forEach { c ->
             out.append(c.time.format(formatter)).append(',')
                 .append(c.open).append(',').append(c.high).append(',').append(c.low).append(',')
                 .append(c.close).append(',').append(c.volume).append(',')
                 .append(c.side.name).append(',').append(c.symbol).append(',')
                 .append(c.optionType).append(',').append(c.strike ?: "").append(',')
-                .append(c.expiry).append('\n')
+                .append(c.expiry).append(',').append(c.openInterest ?: "").append('\n')
         }
         return out.toString()
     }

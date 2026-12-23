@@ -92,12 +92,12 @@ object BacktestEngine {
             if (date != activeDate) { activeDate = date; dailyPnl = 0.0; consecutiveLosses = 0 }
             val open = position
             if (open != null) {
-                val move = if (open.side == "CE") opt.candle.low <= open.stop else opt.candle.high >= open.stop
-                val timeExit = opt.candle.time.toLocalTime() >= LocalTime.of(15, 15)
-                val dayEnd = opt.candle.time.toLocalDate() != java.time.LocalDate.parse(positionDate)
-                val target = if (open.side == "CE") opt.candle.high >= open.premium + config.riskPerTrade / (config.lotSize * config.lots)
-                             else opt.candle.low <= open.premium - config.riskPerTrade / (config.lotSize * config.lots)
-                if (move || target || timeExit || dayEnd) {
+                // Both CE and PE are bought options: premium risk is always below entry.
+                val move = opt.candle.low <= open.stop
+                val timeExit = opt.candle.time.plusMinutes(3).toLocalTime() >= LocalTime.of(15, 15)
+                // Conservative OHLC rule: if stop and target touch in one bar, stop is assumed first.
+                val target = opt.candle.high >= open.target
+                if (move || target || timeExit) {
                     val exit = when {
                         move -> open.stop
                         target -> open.target

@@ -158,7 +158,7 @@ private fun Ema34App(
                     Text("INDEX OPTIONS  •  INTRADAY SYSTEM", color = Muted, fontSize = 10.sp)
                 }
                 Column(horizontalAlignment = androidx.compose.ui.Alignment.End) {
-                    Text("v1.1", color = Muted, fontSize = 10.sp)
+                    Text("v1.1.0", color = Muted, fontSize = 10.sp)
                     Text(tab.label.uppercase(), color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 }
             }
@@ -426,7 +426,7 @@ private fun BacktestScreen(
             Field("Brokerage / order ₹", brokerage, setBrokerage, Modifier.weight(1f))
             Field("Slippage / side pts", slippage, setSlippage, Modifier.weight(1f))
         }
-        Text("Default NIFTY lot size: 75. Verify the current exchange lot size before testing another instrument.", color = Muted, fontSize = 9.sp)
+        Text("Lot size is auto-filled from the selected Upstox option contract. Confirm contract details before interpreting results.", color = Muted, fontSize = 9.sp)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Metric("DATA ROWS", candles.size.toString(), "Spot + option", Modifier.weight(1f))

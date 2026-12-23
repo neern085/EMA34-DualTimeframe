@@ -235,8 +235,14 @@ private fun Ema34App(
                         selectedExpiry = it
                         contracts = emptyList()
                         selectedContract = null
+                        val expiryDate = LocalDate.parse(it)
+                        syncConfig = syncConfig.copy(fromDate = expiryDate.minusDays(5).toString(), toDate = expiryDate.toString(), expiry = it)
                     },
-                    onSelectContract = { selectedContract = it },
+                    onSelectContract = {
+                        selectedContract = it
+                        lotSize = it.lotSize.toString()
+                        syncConfig = syncConfig.copy(optionType = it.optionType, strike = it.strike.toString(), expiry = it.expiry)
+                    },
                     onDateFrom = { syncConfig = syncConfig.copy(fromDate = it) },
                     onDateTo = { syncConfig = syncConfig.copy(toDate = it) },
                     onFetch = {
@@ -249,15 +255,20 @@ private fun Ema34App(
                                     val from = LocalDate.parse(syncConfig.fromDate)
                                     val to = LocalDate.parse(syncConfig.toDate)
                                     require(!to.isBefore(from)) { "End date must be on or after start date." }
-                                    require(from <= LocalDate.parse(contract.expiry)) {
+                                    val expiryDate = LocalDate.parse(contract.expiry)
+                                    require(from <= expiryDate) {
                                         "Start date must not be after the selected contract expiry."
                                     }
+                                    val effectiveTo = minOf(to, expiryDate)
+                                    require(!effectiveTo.isBefore(from)) {
+                                        "The selected date window does not overlap the option's life."
+                                    }
                                     val spot = UpstoxDataClient.fetchHistorical(
-                                        token, UpstoxPlusClient.underlyingKey(market), from, to,
+                                        token, UpstoxPlusClient.underlyingKey(market), from, effectiveTo,
                                         InstrumentSide.UNDERLYING, market
                                     )
                                     val option = UpstoxPlusClient.fetchExpiredOptionCandles(
-                                        token, contract, from, to, market
+                                        token, contract, from, effectiveTo, market
                                     )
                                     spot.candles + option.candles
                                 }

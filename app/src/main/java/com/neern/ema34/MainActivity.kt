@@ -22,6 +22,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.ByteArrayInputStream
 import java.text.DecimalFormat
+import java.time.LocalDate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val Bg = Color(0xFF080F1C)
 private val Panel = Color(0xFF111D2E)
@@ -40,13 +44,39 @@ class MainActivity : ComponentActivity() {
             file.inputStream().use { CsvMarketData.read(it) }
         }.getOrNull() ?: CsvImportResult(emptyList(), emptyList(), 0)
         else CsvImportResult(emptyList(), emptyList(), 0)
+        val prefs = getSharedPreferences("ema34_upstox_config", MODE_PRIVATE)
+        val config = UpstoxSyncConfig(
+            spotInstrumentKey = prefs.getString("spot_key", "").orEmpty(),
+            optionInstrumentKey = prefs.getString("option_key", "").orEmpty(),
+            symbol = prefs.getString("symbol", "NIFTY").orEmpty(),
+            optionType = prefs.getString("option_type", "CE").orEmpty(),
+            strike = prefs.getString("strike", "").orEmpty(),
+            expiry = prefs.getString("expiry", "").orEmpty(),
+            fromDate = prefs.getString("from_date", LocalDate.now().minusDays(5).toString()).orEmpty(),
+            toDate = prefs.getString("to_date", LocalDate.now().toString()).orEmpty()
+        )
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Accent, secondary = Green, background = Bg, surface = Panel)) {
-                Ema34App(initial) { uri ->
-                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Unable to open CSV")
-                    file.writeBytes(bytes)
-                    CsvMarketData.read(ByteArrayInputStream(bytes))
-                }
+                Ema34App(
+                    initial = initial,
+                    initialToken = SecureTokenStore.read(this).orEmpty(),
+                    initialConfig = config,
+                    importCsv = { uri ->
+                        val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Unable to open CSV")
+                        file.writeBytes(bytes)
+                        CsvMarketData.read(ByteArrayInputStream(bytes))
+                    },
+                    saveToken = { SecureTokenStore.save(this, it) },
+                    clearToken = { SecureTokenStore.clear(this) },
+                    saveConfig = { cfg ->
+                        prefs.edit().putString("spot_key", cfg.spotInstrumentKey)
+                            .putString("option_key", cfg.optionInstrumentKey).putString("symbol", cfg.symbol)
+                            .putString("option_type", cfg.optionType).putString("strike", cfg.strike)
+                            .putString("expiry", cfg.expiry).putString("from_date", cfg.fromDate)
+                            .putString("to_date", cfg.toDate).apply()
+                    },
+                    persistFetched = { data -> file.writeText(CsvMarketData.encode(data)) }
+                )
             }
         }
     }
@@ -55,7 +85,16 @@ class MainActivity : ComponentActivity() {
 private enum class Tab(val label: String) { OVERVIEW("Overview"), BACKTEST("Backtest"), DATA("Data"), SETTINGS("Settings") }
 
 @Composable
-private fun Ema34App(initial: CsvImportResult, importCsv: (Uri) -> CsvImportResult) {
+private fun Ema34App(
+    initial: CsvImportResult,
+    initialToken: String,
+    initialConfig: UpstoxSyncConfig,
+    importCsv: (Uri) -> CsvImportResult,
+    saveToken: (String) -> Unit,
+    clearToken: () -> Unit,
+    saveConfig: (UpstoxSyncConfig) -> Unit,
+    persistFetched: (List<MarketCandle>) -> Unit
+) {
     var tab by remember { mutableStateOf(Tab.OVERVIEW) }
     var market by remember { mutableStateOf("NIFTY") }
     var candles by remember { mutableStateOf(initial.candles) }
@@ -70,6 +109,11 @@ private fun Ema34App(initial: CsvImportResult, importCsv: (Uri) -> CsvImportResu
     var lots by remember { mutableStateOf("1") }
     var brokerage by remember { mutableStateOf("20") }
     var slippage by remember { mutableStateOf("0.5") }
+    var token by remember { mutableStateOf(initialToken) }
+    var syncConfig by remember { mutableStateOf(initialConfig) }
+    var syncing by remember { mutableStateOf(false) }
+    var syncStatus by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             val parsed = runCatching { importCsv(uri) }.getOrElse {
@@ -140,8 +184,51 @@ private fun Ema34App(initial: CsvImportResult, importCsv: (Uri) -> CsvImportResu
                         runError = attempt.exceptionOrNull()?.message ?: ""
                     }
                 )
-                Tab.DATA -> DataScreen(candles, importStatus, errors) { picker.launch(arrayOf("text/*", "text/csv", "application/csv")) }
-                Tab.SETTINGS -> SettingsScreen()
+                Tab.DATA -> DataScreen(
+                    candles, importStatus, errors, token, syncConfig, syncing, syncStatus,
+                    onImport = { picker.launch(arrayOf("text/*", "text/csv", "application/csv")) },
+                    onFetch = {
+                        scope.launch {
+                            syncing = true
+                            syncStatus = "Contacting Upstox historical data API..."
+                            val attempt = runCatching {
+                                withContext(Dispatchers.IO) {
+                                    val from = LocalDate.parse(syncConfig.fromDate)
+                                    val to = LocalDate.parse(syncConfig.toDate)
+                                    val spot = UpstoxDataClient.fetchHistorical(
+                                        token, syncConfig.spotInstrumentKey, from, to,
+                                        InstrumentSide.UNDERLYING, syncConfig.symbol
+                                    )
+                                    val option = UpstoxDataClient.fetchHistorical(
+                                        token, syncConfig.optionInstrumentKey, from, to,
+                                        InstrumentSide.OPTION, syncConfig.symbol, syncConfig.optionType,
+                                        syncConfig.strike.toDoubleOrNull(), syncConfig.expiry
+                                    )
+                                    spot.candles + option.candles
+                                }
+                            }
+                            if (attempt.isSuccess) {
+                                val data = attempt.getOrThrow()
+                                candles = data
+                                persistFetched(data)
+                                importStatus = "Fetched and saved ${data.size} candles"
+                                syncStatus = "Historical sync complete"
+                                errors = emptyList()
+                                result = null
+                            } else {
+                                syncStatus = attempt.exceptionOrNull()?.message ?: "Upstox sync failed"
+                            }
+                            syncing = false
+                        }
+                    }
+                )
+                Tab.SETTINGS -> SettingsScreen(
+                    token, { token = it }, syncConfig, { syncConfig = it },
+                    onSaveToken = { runCatching { saveToken(token); syncStatus = "Access token encrypted and saved" }.onFailure { syncStatus = it.message ?: "Token save failed" } },
+                    onClearToken = { clearToken(); token = ""; syncStatus = "Saved access token cleared" },
+                    onSaveConfig = { saveConfig(syncConfig); syncStatus = "Upstox settings saved" },
+                    status = syncStatus
+                )
             }
             Text("RESEARCH ONLY • No broker orders • Results depend on supplied data and assumptions", color = Muted, fontSize = 9.sp)
         }
@@ -306,8 +393,21 @@ private fun Results(r: BacktestResult) {
 }
 
 @Composable
-private fun DataScreen(candles: List<MarketCandle>, status: String, errors: List<String>, import: () -> Unit) {
+private fun DataScreen(
+    candles: List<MarketCandle>, status: String, errors: List<String>, token: String,
+    config: UpstoxSyncConfig, syncing: Boolean, syncStatus: String,
+    onImport: () -> Unit, onFetch: () -> Unit
+) {
     Section("HISTORICAL MARKET DATA", "CSV import • private local storage")
+    Panel {
+        Text("UPSTOX HISTORICAL SYNC", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Text("Fetch spot + option history", color = MainText, fontWeight = FontWeight.Bold)
+        Text("Configure the instrument keys, date range and encrypted access token in Settings. One option contract is fetched per run.", color = Muted, fontSize = 10.sp)
+        Button(onClick = onFetch, enabled = !syncing && token.isNotBlank() && config.spotInstrumentKey.isNotBlank() && config.optionInstrumentKey.isNotBlank(), modifier = Modifier.fillMaxWidth().height(44.dp), shape = RoundedCornerShape(12.dp)) {
+            Text(if (syncing) "SYNC IN PROGRESS..." else "SYNC FROM UPSTOX", fontWeight = FontWeight.Bold)
+        }
+        if (syncStatus.isNotBlank()) Text(syncStatus, color = if (syncStatus.contains("complete", true) || syncStatus.contains("saved", true)) Green else Amber, fontSize = 9.sp)
+    }
     Panel {
         Text("Import 1-minute OHLCV history", color = MainText, fontWeight = FontWeight.Bold)
         Text("Select one CSV containing underlying index candles and a single option contract. The file is saved privately and restored on the next launch.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
@@ -334,21 +434,54 @@ private fun DataScreen(candles: List<MarketCandle>, status: String, errors: List
 }
 
 @Composable
-private fun SettingsScreen() {
+private fun SettingsScreen(
+    token: String, onToken: (String) -> Unit,
+    config: UpstoxSyncConfig, onConfig: (UpstoxSyncConfig) -> Unit,
+    onSaveToken: () -> Unit, onClearToken: () -> Unit, onSaveConfig: () -> Unit, status: String
+) {
+    Section("UPSTOX CONNECTION", "Personal account • token encrypted with Android Keystore")
+    Panel {
+        Text("ACCESS TOKEN", color = MainText, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+        OutlinedTextField(
+            value = token, onValueChange = onToken, modifier = Modifier.fillMaxWidth(),
+            singleLine = true, label = { Text("Paste Upstox access token") },
+            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation()
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onSaveToken, enabled = token.isNotBlank(), modifier = Modifier.weight(1f)) { Text("SAVE TOKEN") }
+            OutlinedButton(onClick = onClearToken, modifier = Modifier.weight(1f)) { Text("CLEAR") }
+        }
+        Text("Token is encrypted locally. Upstox OAuth authorization-code exchange requires a trusted server; this app accepts the short-lived access token generated through your own Upstox app.", color = Muted, fontSize = 9.sp, lineHeight = 14.sp)
+    }
+    Section("HISTORICAL DATA MAPPING", "Instrument keys must match Upstox instrument master")
+    Panel {
+        Field("Underlying instrument key", config.spotInstrumentKey) { onConfig(config.copy(spotInstrumentKey = it)) }
+        Field("Option instrument key", config.optionInstrumentKey) { onConfig(config.copy(optionInstrumentKey = it)) }
+        Field("Underlying symbol", config.symbol) { onConfig(config.copy(symbol = it)) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Field("Option type CE / PE", config.optionType) { onConfig(config.copy(optionType = it.uppercase())) }
+            Field("Strike", config.strike) { onConfig(config.copy(strike = it)) }
+        }
+        Field("Expiry (YYYY-MM-DD)", config.expiry) { onConfig(config.copy(expiry = it)) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Field("From date", config.fromDate) { onConfig(config.copy(fromDate = it)) }
+            Field("To date", config.toDate) { onConfig(config.copy(toDate = it)) }
+        }
+        Button(onClick = onSaveConfig, modifier = Modifier.fillMaxWidth()) { Text("SAVE DATA SETTINGS") }
+        if (status.isNotBlank()) Text(status, color = Green, fontSize = 9.sp)
+    }
     Section("SYSTEM STATUS", "Current feature availability")
     Panel {
         StateRow("EMA34 / VWAP calculations", "Available", Green)
         StateRow("CSV import + local persistence", "Available", Green)
-        StateRow("3m / 5m candle aggregation", "Available", Green)
-        StateRow("Offline backtest", "Bar-based model", Amber)
-        StateRow("Upstox authentication", "Not connected", Amber)
-        StateRow("Automatic historical sync", "Not implemented", Amber)
+        StateRow("Upstox V3 historical candles", "Available with token + instrument keys", Green)
+        StateRow("Backtest engine", "Bar-based model", Amber)
         StateRow("Live market streaming", "Not implemented", Amber)
         StateRow("Broker order execution", "Disabled", Red)
     }
     Panel {
         Text("SECURITY & TRADING SAFETY", color = MainText, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-        Text("This build does not request broker credentials and cannot place orders. Do not hard-code API secrets or publish access tokens. Broker integration needs secure token handling, explicit account authorization and paper-trading validation before live execution is considered.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
+        Text("Never paste your client secret here. Only an access token is stored, encrypted using the Android Keystore. Tokens expire and must be renewed through Upstox OAuth. No broker orders are placed by this app.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
     }
 }
 

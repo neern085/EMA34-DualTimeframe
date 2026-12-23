@@ -179,3 +179,14 @@ object UpstoxDataClient {
         }
     }
 }
+
+data class UpstoxSyncConfig(
+    val spotInstrumentKey: String = "",
+    val optionInstrumentKey: String = "",
+    val symbol: String = "NIFTY",
+    val optionType: String = "CE",
+    val strike: String = "",
+    val expiry: String = "",
+    val fromDate: String = "",
+    val toDate: String = ""
+)

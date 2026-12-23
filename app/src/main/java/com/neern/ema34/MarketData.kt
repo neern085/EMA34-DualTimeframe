@@ -94,7 +94,8 @@ object MarketIndicators {
                 symbol = ordered.first().symbol,
                 optionType = ordered.first().optionType,
                 strike = ordered.first().strike,
-                expiry = ordered.first().expiry
+                expiry = ordered.first().expiry,
+                openInterest = ordered.last().openInterest
             )
         }
     }

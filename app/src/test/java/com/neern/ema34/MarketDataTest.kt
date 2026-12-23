@@ -34,7 +34,7 @@ class MarketDataTest {
     @Test
     fun csvImporterReadsSpotAndOptionRows() {
         val csv = """timestamp,open,high,low,close,volume,side,symbol,option_type,strike,expiry
-2026-12-23 09:15:00,26000,26010,25990,26005,1200,UNDERLYING,NIFTY,,,,
+2026-12-23 09:15:00,26000,26010,25990,26005,1200,UNDERLYING,NIFTY,,,
 2026-12-23 09:15:00,120,124,118,122,350,OPTION,NIFTY,CE,26000,2026-12-24
 """
         val result = CsvMarketData.read(ByteArrayInputStream(csv.toByteArray()))

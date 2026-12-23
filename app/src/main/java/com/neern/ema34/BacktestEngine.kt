@@ -46,11 +46,15 @@ data class BacktestResult(
 )
 
 object BacktestEngine {
-    private data class Candidate(val time: String, val side: String, val premium: Double, val stop: Double)
+    private data class Candidate(val time: String, val side: String, val premium: Double, val stop: Double, val target: Double)
 
     fun run(candles: List<MarketCandle>, config: BacktestConfig = BacktestConfig()): BacktestResult {
         val underlying = candles.filter { it.side == InstrumentSide.UNDERLYING }
         val options = candles.filter { it.side == InstrumentSide.OPTION }
+        require(underlying.isNotEmpty()) { "CSV must contain underlying candles" }
+        require(options.isNotEmpty()) { "CSV must contain option premium candles" }
+        val contracts = options.map { listOf(it.symbol, it.optionType, it.strike?.toString(), it.expiry) }.distinct()
+        require(contracts.size == 1) { "Import one option contract per backtest (one symbol, strike, expiry and option type)." }
         val spot5 = MarketIndicators.enrich(MarketIndicators.aggregate(underlying, CandleInterval.FIVE_MINUTE))
         val spot3 = MarketIndicators.enrich(MarketIndicators.aggregate(underlying, CandleInterval.THREE_MINUTE))
         val option3 = MarketIndicators.enrich(MarketIndicators.aggregate(options, CandleInterval.THREE_MINUTE))
@@ -81,8 +85,7 @@ object BacktestEngine {
                 if (move || target || timeExit || dayEnd) {
                     val exit = when {
                         move -> open.stop
-                        target -> if (open.side == "CE") open.premium + config.riskPerTrade / (config.lotSize * config.lots)
-                                  else open.premium - config.riskPerTrade / (config.lotSize * config.lots)
+                        target -> open.target
                         else -> opt.candle.close
                     }.coerceAtLeast(0.05)
                     val qty = config.lotSize * config.lots
@@ -122,14 +125,29 @@ object BacktestEngine {
             if (side.isBlank()) { rejected++; continue }
             val optionType = opt.candle.optionType
             if (optionType.isNotBlank() && optionType != side) { rejected++; continue }
-            val stopDistance = minOf(config.maxStopPoints, maxOf(1.0, opt.candle.close - opt.emaLow))
+            val rawStopDistance = if (side == "CE") opt.candle.close - opt.emaLow else opt.emaHigh - opt.candle.close
+            val stopDistance = minOf(config.maxStopPoints, maxOf(1.0, rawStopDistance))
             val stop = if (side == "CE") opt.candle.close - stopDistance else opt.candle.close + stopDistance
+            val target = if (side == "CE") opt.candle.close + stopDistance else opt.candle.close - stopDistance
             val riskQty = config.lotSize * config.lots
-            if (stop <= 0 || stopDistance * riskQty > config.riskPerTrade * 1.25) { rejected++; continue }
-            position = Candidate(opt.candle.time.toString(), side, opt.candle.close, stop)
+            if (stop <= 0 || target <= 0 || stopDistance * riskQty > config.riskPerTrade * 1.25) { rejected++; continue }
+            position = Candidate(opt.candle.time.toString(), side, opt.candle.close, stop, target)
             positionDate = date
         }
 
+        if (position != null && option3.isNotEmpty()) {
+            val last = option3.last().candle
+            val open = position!!
+            val qty = config.lotSize * config.lots
+            val gross = (last.close - open.premium) * qty
+            val costs = config.brokeragePerOrder * 2 + config.slippagePointsPerSide * 2 * qty
+            val net = gross - costs
+            trades += BacktestTrade(open.time, last.time.toString(), open.side, open.premium, last.close,
+                qty, gross, costs, net, "END_OF_DATA")
+            capital += net
+            peak = maxOf(peak, capital)
+            maxDd = maxOf(maxDd, peak - capital)
+        }
         val grossWins = trades.filter { it.netPnl > 0 }.sumOf { it.netPnl }
         val grossLosses = -trades.filter { it.netPnl < 0 }.sumOf { it.netPnl }
         return BacktestResult(trades, config.initialCapital, capital, capital - config.initialCapital,

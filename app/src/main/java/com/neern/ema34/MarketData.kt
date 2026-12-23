@@ -17,7 +17,8 @@ data class MarketCandle(
     val symbol: String = "",
     val optionType: String = "",
     val strike: Double? = null,
-    val expiry: String = ""
+    val expiry: String = "",
+    val openInterest: Double? = null
 ) {
     init {
         require(high >= low) { "Candle high must be >= low" }

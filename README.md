@@ -1,37 +1,36 @@
-# EMA34 Dual-Timeframe Android Research App
+# EMA34 Options Lab — Android Online Backtesting App
 
-This repository is an Android research application for studying the EMA34 dual-timeframe NIFTY/SENSEX options setup. It now includes an offline dashboard, CSV historical-data import, indicator calculations and an initial event-driven backtest workflow. It is **not yet a live broker-connected trading terminal**.
+An Android research app for NIFTY and SENSEX options. It uses your Upstox Plus access token to discover expired option expiries and contracts automatically, download historical underlying and option candles, and run the existing EMA34 dual-timeframe backtest. It does not place broker orders.
 
-## Implemented
+## What changed in the Upstox Plus workflow
 
-- Jetpack Compose dashboard with NIFTY/SENSEX market selection and Dashboard / Backtest / Data tabs.
-- CSV import from Android document picker.
-- OHLCV validation, 1m-to-3m/5m aggregation, EMA34 High/Low and session VWAP calculations.
-- Backtest rule checks: 5m trend regime, 3m pullback reclaim/rejection, and option-premium breakout confirmation.
-- One active position at a time, 10 premium-point maximum structural stop, 1R target, ₹4,000 default daily loss cap, two consecutive loss halt, entry time window, 15:15 square-off.
-- Brokerage and configurable slippage estimates; trade log, net P&L, win rate, profit factor and peak-to-trough drawdown.
-- JUnit tests for EMA, candle aggregation, CSV parsing and OHLC validation. CI runs tests before building the debug APK.
+1. Save your Upstox access token in **Settings**. The token is encrypted locally using Android Keystore AES-GCM.
+2. Choose NIFTY or SENSEX at the top of the app.
+3. Open **Data** and tap **Discover Available Expiries**.
+4. Select an expiry and tap **Load CE / PE Strikes**.
+5. Select the desired option contract from the discovered contract list.
+6. Set the backtest date range and tap **Download Data for Backtest**.
+7. Open **Backtest** and run the simulation.
 
-## CSV format
+No spot instrument key, option instrument key, strike key or manual CSV is required in the normal online workflow. The app maps NIFTY to `NSE_INDEX|Nifty 50` and SENSEX to `BSE_INDEX|SENSEX`, then asks Upstox for the expired contract keys.
 
-One CSV per backtest. It must contain the underlying index candles and **one option contract only** (do not combine strikes, expiries or CE/PE contracts in the same file).
+## Data retrieved
 
-Required columns:
+- Expired option contract metadata: trading symbol, expiry, strike, CE/PE, lot size and Upstox instrument key.
+- Expired option historical candles: OHLC, volume and open interest.
+- Underlying index historical candles for the same date range.
+- Downloaded candles are stored privately on the device and restored on next launch. Open interest is preserved in the local dataset and carried forward as the final value when candles are aggregated.
 
-```csv
-timestamp,open,high,low,close,volume,side,symbol,option_type,strike,expiry
-2026-12-23 09:15:00,26000,26010,25990,26005,1200,UNDERLYING,NIFTY,,,
-2026-12-23 09:15:00,120,124,118,122,350,OPTION,NIFTY,CE,26000,2026-12-24
-```
+The expiry and contract discovery calls use Upstox Plus expired-instruments APIs. The option history call uses the expired historical-candle endpoint. Underlying candles use Upstox Historical Candle V3 in one-month request chunks.
 
-- Timestamps are interpreted as IST local time. Supported examples: `yyyy-MM-dd HH:mm:ss` and `yyyy-MM-dd HH:mm`.
-- `side` is `UNDERLYING` for spot/index data and `OPTION` for the selected option contract.
-- Import 1-minute candles with aligned timestamps for both underlying and option.
-- Use completed candles only. Ensure the option candles correspond to the contract and expiry being tested.
-- Upstox V3 historical candle download for one underlying instrument and one option contract per sync. Date ranges are split into monthly requests for 1-minute candles. Imported API data is stored locally as CSV and restored on launch.
-- Upstox access token is encrypted at rest with Android Keystore. The user supplies a short-lived token; OAuth authorization-code exchange and token renewal are not embedded in the Android app because the client secret must remain on a trusted server.
+## Important Upstox data availability notes
 
-## Strategy definition currently encoded
+- Upstox documents the expired-expiry endpoint as returning available weekly and monthly expiries covering **up to six months of historical expiries**. The app can only display what Upstox returns for your account and underlying.
+- Expired option candle availability and date limits are controlled by Upstox. If the provider rejects a date range or contract, the app displays the API error; it does not synthesize or fill missing option history.
+- Upstox Plus is required for expired-instrument endpoints. A valid, unexpired access token is also required.
+- Upstox's standard Historical Candle V3 documentation specifies a one-month maximum retrieval window for minute intervals; the app splits underlying history into monthly chunks.
+
+## Strategy currently encoded
 
 - 5m CE regime: close above EMA34 High, both EMA34 channel bands rising, and close above VWAP.
 - 5m PE regime: close below EMA34 Low, both bands falling, and close below VWAP.
@@ -39,24 +38,17 @@ timestamp,open,high,low,close,volume,side,symbol,option_type,strike,expiry
 - 3m PE confirmation: pullback touches EMA34 Low and closes back below it.
 - 3m option confirmation: premium closes above its EMA34 High, prior option candle high and prior close.
 - Entry window: from 09:45; no new entries 12:00–13:30; last entry 14:45.
-- Default backtest assumptions: NIFTY lot size 75, one lot, ₹20 brokerage per order, 0.5 premium points slippage per side, ₹2,000 risk budget and ₹4,000 daily loss cap.
+- Default assumptions: NIFTY lot size 75, one lot, ₹20 brokerage per order, 0.5 premium points slippage per side, ₹2,000 risk budget and ₹4,000 daily loss cap.
 
+## Limitations
 
-## Upstox historical sync setup
+This is an **online historical research/backtesting app**, not a live trading terminal. It does not stream live prices, place orders, or manage paper/live positions. The backtest is OHLC bar-based and does not model bid/ask spread, partial fills, latency, exchange price bands, or every statutory charge. If both stop and target are touched in one candle, the engine uses the conservative stop-first assumption. Validate results before making trading decisions.
 
-1. Create/register your own application in the Upstox Developer Console and complete its OAuth login flow to obtain an access token. The OAuth code-to-token exchange must be performed by a trusted server; do not put your API secret in the Android app.
-2. In the app's Settings tab, paste the short-lived access token and save it. It is encrypted using an Android Keystore AES-GCM key.
-3. Enter the exact Upstox instrument key for the index/underlying and the exact instrument key for one option contract. Also enter symbol, CE/PE, strike, expiry and date range.
-4. Save the settings, open Data, and select **Sync from Upstox**. The app fetches 1-minute historical candles for the underlying and option, then stores the result locally.
-5. Re-authenticate and replace the token when it expires. A failed request will show the Upstox HTTP/API error in the Data tab.
+OAuth authorization-code exchange and refresh are not embedded in the Android app because the client secret must remain on a trusted server. Paste the short-lived access token generated through your Upstox app; renew it when it expires. Never paste your client secret into the app.
 
-Upstox V3 historical candle documentation: https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/ . One-minute historical requests have a one-month retrieval window, so the app splits longer date ranges into sequential monthly chunks. Exact historical availability for a particular expired option depends on Upstox instrument support and the instrument key supplied.
+## App icon
 
-## Important limitations — do not mistake this for live trading software
-
-The current backtest is a **bar-based research approximation**, not a tick-by-tick execution simulator. It does not yet model bid/ask spread, partial fills, latency, exchange circuit/price bands, actual taxes/charges, dynamic option selection, delta filtering, expiry-specific contract discovery, or all intrabar order sequencing. The current app does not yet implement Upstox OAuth authorization-code exchange/token refresh, automatic instrument-master discovery, live market streaming, persistent relational database/cache, live signal streaming, paper-trading order lifecycle, or broker order placement. The +1R/+1.5R live trailing logic is not yet fully implemented as an order-management state machine.
-
-Do not place trades from this build. Backtest results are only as reliable as the supplied timestamp-aligned data and assumptions. Validate the engine independently before using it for decisions.
+The app now includes a custom adaptive launcher icon: navy background with blue/green candlesticks and a rising trend line.
 
 ## Build
 
@@ -65,4 +57,4 @@ Do not place trades from this build. Backtest results are only as reliable as th
 - Run tests: `gradle :app:testDebugUnitTest`
 - Build debug APK: `gradle :app:assembleDebug`
 
-GitHub Actions runs tests and builds the debug APK on pushes and pull requests to `main`.
+GitHub Actions runs unit tests and builds a debug APK on pushes and pull requests to `main`.

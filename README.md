@@ -28,7 +28,8 @@ timestamp,open,high,low,close,volume,side,symbol,option_type,strike,expiry
 - `side` is `UNDERLYING` for spot/index data and `OPTION` for the selected option contract.
 - Import 1-minute candles with aligned timestamps for both underlying and option.
 - Use completed candles only. Ensure the option candles correspond to the contract and expiry being tested.
-- The current importer reads one CSV file; there is no automatic Upstox download/cache yet.
+- Upstox V3 historical candle download for one underlying instrument and one option contract per sync. Date ranges are split into monthly requests for 1-minute candles. Imported API data is stored locally as CSV and restored on launch.
+- Upstox access token is encrypted at rest with Android Keystore. The user supplies a short-lived token; OAuth authorization-code exchange and token renewal are not embedded in the Android app because the client secret must remain on a trusted server.
 
 ## Strategy definition currently encoded
 
@@ -40,9 +41,20 @@ timestamp,open,high,low,close,volume,side,symbol,option_type,strike,expiry
 - Entry window: from 09:45; no new entries 12:00–13:30; last entry 14:45.
 - Default backtest assumptions: NIFTY lot size 75, one lot, ₹20 brokerage per order, 0.5 premium points slippage per side, ₹2,000 risk budget and ₹4,000 daily loss cap.
 
+
+## Upstox historical sync setup
+
+1. Create/register your own application in the Upstox Developer Console and complete its OAuth login flow to obtain an access token. The OAuth code-to-token exchange must be performed by a trusted server; do not put your API secret in the Android app.
+2. In the app's Settings tab, paste the short-lived access token and save it. It is encrypted using an Android Keystore AES-GCM key.
+3. Enter the exact Upstox instrument key for the index/underlying and the exact instrument key for one option contract. Also enter symbol, CE/PE, strike, expiry and date range.
+4. Save the settings, open Data, and select **Sync from Upstox**. The app fetches 1-minute historical candles for the underlying and option, then stores the result locally.
+5. Re-authenticate and replace the token when it expires. A failed request will show the Upstox HTTP/API error in the Data tab.
+
+Upstox V3 historical candle documentation: https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/ . One-minute historical requests have a one-month retrieval window, so the app splits longer date ranges into sequential monthly chunks. Exact historical availability for a particular expired option depends on Upstox instrument support and the instrument key supplied.
+
 ## Important limitations — do not mistake this for live trading software
 
-The current backtest is a **bar-based research approximation**, not a tick-by-tick execution simulator. It does not yet model bid/ask spread, partial fills, latency, exchange circuit/price bands, actual taxes/charges, dynamic option selection, delta filtering, expiry-specific contract discovery, or all intrabar order sequencing. The current app does not yet implement Upstox OAuth/token refresh, instrument master sync, automatic historical/live market data, persistent local database/cache, live signal streaming, paper-trading order lifecycle, or broker order placement. The +1R/+1.5R live trailing logic is not yet fully implemented as an order-management state machine.
+The current backtest is a **bar-based research approximation**, not a tick-by-tick execution simulator. It does not yet model bid/ask spread, partial fills, latency, exchange circuit/price bands, actual taxes/charges, dynamic option selection, delta filtering, expiry-specific contract discovery, or all intrabar order sequencing. The current app does not yet implement Upstox OAuth authorization-code exchange/token refresh, automatic instrument-master discovery, live market streaming, persistent relational database/cache, live signal streaming, paper-trading order lifecycle, or broker order placement. The +1R/+1.5R live trailing logic is not yet fully implemented as an order-management state machine.
 
 Do not place trades from this build. Backtest results are only as reliable as the supplied timestamp-aligned data and assumptions. Validate the engine independently before using it for decisions.
 

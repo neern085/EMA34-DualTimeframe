@@ -73,6 +73,22 @@ object BacktestEngine {
         for (i in 1 until option3.size) {
             val opt = option3[i]
             val date = opt.candle.time.toLocalDate().toString()
+            if (position != null && date != positionDate) {
+                val priorBar = option3[i - 1].candle
+                val overnight = position!!
+                val qty = config.lotSize * config.lots
+                val gross = (priorBar.close - overnight.premium) * qty
+                val costs = config.brokeragePerOrder * 2 + config.slippagePointsPerSide * 2 * qty
+                val net = gross - costs
+                trades += BacktestTrade(overnight.time, priorBar.time.plusMinutes(3).toString(), overnight.side,
+                    overnight.premium, priorBar.close, qty, gross, costs, net, "SESSION_END")
+                capital += net
+                dailyPnl += net
+                consecutiveLosses = if (net < 0) consecutiveLosses + 1 else 0
+                peak = maxOf(peak, capital)
+                maxDd = maxOf(maxDd, peak - capital)
+                position = null
+            }
             if (date != activeDate) { activeDate = date; dailyPnl = 0.0; consecutiveLosses = 0 }
             val open = position
             if (open != null) {
@@ -91,7 +107,7 @@ object BacktestEngine {
                     val gross = (exit - open.premium) * qty
                     val costs = config.brokeragePerOrder * 2 + config.slippagePointsPerSide * 2 * qty
                     val net = gross - costs
-                    trades += BacktestTrade(open.time, opt.candle.time.toString(), open.side, open.premium, exit,
+                    trades += BacktestTrade(open.time, opt.candle.time.plusMinutes(3).toString(), open.side, open.premium, exit,
                         qty, gross, costs, net, when { move -> "STOP"; target -> "TARGET"; else -> "TIME" })
                     capital += net
                     dailyPnl += net
@@ -104,10 +120,11 @@ object BacktestEngine {
             }
 
             if (dailyPnl <= -config.maxDailyLoss || consecutiveLosses >= config.maxConsecutiveLosses) continue
-            val time = opt.candle.time.toLocalTime()
+            val time = opt.candle.time.plusMinutes(3).toLocalTime()
             if (time < LocalTime.of(9, 45) || (time >= LocalTime.NOON && time < LocalTime.of(13, 30)) ||
                 time > LocalTime.of(14, 45)) continue
-            val spot5Index = spot5.indexOfLast { it.candle.time <= opt.candle.time }
+            val signalCloseTime = opt.candle.time.plusMinutes(3)
+            val spot5Index = spot5.indexOfLast { it.candle.time.plusMinutes(5) <= signalCloseTime }
             val spot3At = spot3ByTime[opt.candle.time] ?: continue
             val prev5 = spot5.getOrNull(spot5Index - 1) ?: continue
             val now5 = spot5.getOrNull(spot5Index) ?: continue
@@ -124,13 +141,14 @@ object BacktestEngine {
             if (side.isBlank()) { rejected++; continue }
             val optionType = opt.candle.optionType
             if (optionType.isNotBlank() && optionType != side) { rejected++; continue }
-            val rawStopDistance = if (side == "CE") opt.candle.close - opt.emaLow else opt.emaHigh - opt.candle.close
+            val rawStopDistance = opt.candle.close - opt.emaLow
             val stopDistance = minOf(config.maxStopPoints, maxOf(1.0, rawStopDistance))
-            val stop = if (side == "CE") opt.candle.close - stopDistance else opt.candle.close + stopDistance
-            val target = if (side == "CE") opt.candle.close + stopDistance else opt.candle.close - stopDistance
+            val stop = opt.candle.close - stopDistance
+            val target = opt.candle.close + stopDistance
             val riskQty = config.lotSize * config.lots
-            if (stop <= 0 || target <= 0 || stopDistance * riskQty > config.riskPerTrade) { rejected++; continue }
-            position = Candidate(opt.candle.time.toString(), side, opt.candle.close, stop, target)
+            val estimatedCosts = config.brokeragePerOrder * 2 + config.slippagePointsPerSide * 2 * riskQty
+            if (stop <= 0 || target <= 0 || stopDistance * riskQty + estimatedCosts > config.riskPerTrade) { rejected++; continue }
+            position = Candidate(opt.candle.time.plusMinutes(3).toString(), side, opt.candle.close, stop, target)
             positionDate = date
         }
 

@@ -57,6 +57,20 @@ object CsvMarketData {
         return CsvImportResult(candles.sortedBy { it.time }, errors, skipped)
     }
 
+    fun encode(candles: List<MarketCandle>): String {
+        val formatter = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+        val out = StringBuilder("timestamp,open,high,low,close,volume,side,symbol,option_type,strike,expiry\\n")
+        candles.sortedBy { it.time }.forEach { c ->
+            out.append(c.time.format(formatter)).append(',')
+                .append(c.open).append(',').append(c.high).append(',').append(c.low).append(',')
+                .append(c.close).append(',').append(c.volume).append(',')
+                .append(c.side.name).append(',').append(c.symbol).append(',')
+                .append(c.optionType).append(',').append(c.strike ?: "").append(',')
+                .append(c.expiry).append('\\n')
+        }
+        return out.toString()
+    }
+
     private fun splitCsv(line: String): List<String> {
         val cells = mutableListOf<String>()
         val value = StringBuilder()

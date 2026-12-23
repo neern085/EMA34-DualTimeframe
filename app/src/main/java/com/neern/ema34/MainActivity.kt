@@ -411,7 +411,7 @@ private fun DataScreen(
     Panel {
         Text("Import 1-minute OHLCV history", color = MainText, fontWeight = FontWeight.Bold)
         Text("Select one CSV containing underlying index candles and a single option contract. The file is saved privately and restored on the next launch.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
-        Button(onClick = import, modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(12.dp)) { Text("SELECT CSV FILE", fontWeight = FontWeight.Bold) }
+        Button(onClick = onImport, modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(12.dp)) { Text("SELECT CSV FILE", fontWeight = FontWeight.Bold) }
         Text(status, color = if (candles.isNotEmpty()) Green else Muted, fontSize = 10.sp)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -455,17 +455,17 @@ private fun SettingsScreen(
     }
     Section("HISTORICAL DATA MAPPING", "Instrument keys must match Upstox instrument master")
     Panel {
-        Field("Underlying instrument key", config.spotInstrumentKey) { onConfig(config.copy(spotInstrumentKey = it)) }
-        Field("Option instrument key", config.optionInstrumentKey) { onConfig(config.copy(optionInstrumentKey = it)) }
-        Field("Underlying symbol", config.symbol) { onConfig(config.copy(symbol = it)) }
+        Field("Underlying instrument key", config.spotInstrumentKey, { onConfig(config.copy(spotInstrumentKey = it)) })
+        Field("Option instrument key", config.optionInstrumentKey, { onConfig(config.copy(optionInstrumentKey = it)) })
+        Field("Underlying symbol", config.symbol, { onConfig(config.copy(symbol = it)) })
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Field("Option type CE / PE", config.optionType) { onConfig(config.copy(optionType = it.uppercase())) }
-            Field("Strike", config.strike) { onConfig(config.copy(strike = it)) }
+            Field("Option type CE / PE", config.optionType, { onConfig(config.copy(optionType = it.uppercase())) })
+            Field("Strike", config.strike, { onConfig(config.copy(strike = it)) })
         }
-        Field("Expiry (YYYY-MM-DD)", config.expiry) { onConfig(config.copy(expiry = it)) }
+        Field("Expiry (YYYY-MM-DD)", config.expiry, { onConfig(config.copy(expiry = it)) })
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Field("From date", config.fromDate) { onConfig(config.copy(fromDate = it)) }
-            Field("To date", config.toDate) { onConfig(config.copy(toDate = it)) }
+            Field("From date", config.fromDate, { onConfig(config.copy(fromDate = it)) })
+            Field("To date", config.toDate, { onConfig(config.copy(toDate = it)) })
         }
         Button(onClick = onSaveConfig, modifier = Modifier.fillMaxWidth()) { Text("SAVE DATA SETTINGS") }
         if (status.isNotBlank()) Text(status, color = Green, fontSize = 9.sp)

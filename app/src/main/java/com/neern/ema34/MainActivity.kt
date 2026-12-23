@@ -223,7 +223,7 @@ private fun DataContent(message: String, errors: List<String>, count: Int, onImp
     }
     Text("CSV example", color = Color.White, style = MaterialTheme.typography.titleMedium)
     Text(
-        "timestamp,open,high,low,close,volume,side,symbol,option_type,strike,expiry\n2026-12-23 09:15:00,26000,26010,25990,26005,1200,UNDERLYING,NIFTY,,,,\n2026-12-23 09:15:00,120,124,118,122,350,OPTION,NIFTY,CE,26000,2026-12-24",
+        "timestamp,open,high,low,close,volume,side,symbol,option_type,strike,expiry\n2026-12-23 09:15:00,26000,26010,25990,26005,1200,UNDERLYING,NIFTY,,,\n2026-12-23 09:15:00,120,124,118,122,350,OPTION,NIFTY,CE,26000,2026-12-24",
         color = Color(0xFFB8C7D9), fontSize = 11.sp, lineHeight = 16.sp,
         modifier = Modifier.background(Color(0xFF142238), RoundedCornerShape(8.dp)).padding(12.dp)
     )

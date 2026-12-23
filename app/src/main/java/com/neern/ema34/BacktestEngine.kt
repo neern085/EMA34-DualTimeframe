@@ -58,7 +58,6 @@ object BacktestEngine {
         val spot5 = MarketIndicators.enrich(MarketIndicators.aggregate(underlying, CandleInterval.FIVE_MINUTE))
         val spot3 = MarketIndicators.enrich(MarketIndicators.aggregate(underlying, CandleInterval.THREE_MINUTE))
         val option3 = MarketIndicators.enrich(MarketIndicators.aggregate(options, CandleInterval.THREE_MINUTE))
-        val optionByTime = option3.associateBy { it.candle.time }
         val spot3ByTime = spot3.associateBy { it.candle.time }
         val trades = mutableListOf<BacktestTrade>()
         var capital = config.initialCapital
@@ -130,7 +129,7 @@ object BacktestEngine {
             val stop = if (side == "CE") opt.candle.close - stopDistance else opt.candle.close + stopDistance
             val target = if (side == "CE") opt.candle.close + stopDistance else opt.candle.close - stopDistance
             val riskQty = config.lotSize * config.lots
-            if (stop <= 0 || target <= 0 || stopDistance * riskQty > config.riskPerTrade * 1.25) { rejected++; continue }
+            if (stop <= 0 || target <= 0 || stopDistance * riskQty > config.riskPerTrade) { rejected++; continue }
             position = Candidate(opt.candle.time.toString(), side, opt.candle.close, stop, target)
             positionDate = date
         }

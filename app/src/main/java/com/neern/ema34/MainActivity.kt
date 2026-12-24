@@ -105,7 +105,7 @@ private fun Ema34App(
     var capital by remember { mutableStateOf("150000") }
     var risk by remember { mutableStateOf("2000") }
     var daily by remember { mutableStateOf("4000") }
-    var lotSize by remember { mutableStateOf("75") }
+    var lotSize by remember { mutableStateOf("") }
     var lots by remember { mutableStateOf("1") }
     var brokerage by remember { mutableStateOf("20") }
     var slippage by remember { mutableStateOf("0.5") }
@@ -336,7 +336,7 @@ private fun Overview(market: String, candles: List<MarketCandle>, status: String
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Metric("LAST PRICE", last?.let { fmt(it.candle.close) } ?: "—", "Imported spot", Modifier.weight(1f))
-        Metric("VWAP", last?.let { fmt(it.vwap) } ?: "—", "Session value", Modifier.weight(1f))
+        Metric("VWAP", last?.vwap?.let { fmt(it) } ?: "—", "Session value", Modifier.weight(1f))
         Metric("ROWS", candles.size.toString(), "Local data", Modifier.weight(1f))
     }
     Section("PRICE STRUCTURE", "Underlying • 3-minute candles")

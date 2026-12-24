@@ -50,9 +50,9 @@ object UpstoxPlusClient {
                 expiry = item.optString("expiry", expiry),
                 strike = item.optDouble("strike_price"),
                 optionType = item.optString("instrument_type").uppercase(),
-                lotSize = item.optInt("lot_size", item.optInt("minimum_lot", 1))
+                lotSize = item.optInt("lot_size", 0)
             )
-        }.filter { it.instrumentKey.isNotBlank() && it.optionType in setOf("CE", "PE") }
+        }.filter { it.instrumentKey.isNotBlank() && it.optionType in setOf("CE", "PE") && it.lotSize > 0 && it.strike > 0 }
             .sortedWith(compareBy<ExpiredOptionContract> { it.strike }.thenBy { it.optionType })
     }
 

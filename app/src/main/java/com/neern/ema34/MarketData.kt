@@ -34,7 +34,7 @@ data class IndicatorCandle(
     val candle: MarketCandle,
     val emaHigh: Double,
     val emaLow: Double,
-    val vwap: Double
+    val vwap: Double? // null when the session has no traded volume (index candles)
 )
 
 object MarketIndicators {
@@ -70,7 +70,7 @@ object MarketIndicators {
             cumulativePv += typical * candle.volume
             cumulativeVolume += candle.volume
             IndicatorCandle(candle, highs[index], lows[index],
-                if (cumulativeVolume > 0.0) cumulativePv / cumulativeVolume else candle.close)
+                if (cumulativeVolume > 0.0) cumulativePv / cumulativeVolume else null)
         }
     }
 

@@ -46,6 +46,7 @@ data class BacktestResult(
 )
 
 object BacktestEngine {
+    private const val WARMUP = 34
     private data class Candidate(val time: String, val side: String, val premium: Double, val stop: Double, val target: Double)
 
     fun run(candles: List<MarketCandle>, config: BacktestConfig = BacktestConfig()): BacktestResult {
@@ -69,6 +70,8 @@ object BacktestEngine {
         var rejected = 0
         var position: Candidate? = null
         var positionDate = ""
+        var pending: Candidate? = null // signal waiting for the next bar's open
+        var pendingDistance = 0.0
 
         for (i in 1 until option3.size) {
             val opt = option3[i]
@@ -90,6 +93,19 @@ object BacktestEngine {
                 position = null
             }
             if (date != activeDate) { activeDate = date; dailyPnl = 0.0; consecutiveLosses = 0 }
+            pending?.let { signal ->
+                // Fill only on the immediately following bar; a gap in data cancels the signal.
+                if (position == null && opt.candle.time.toString() == signal.time) {
+                    val fill = opt.candle.open
+                    val qty = config.lotSize * config.lots
+                    val risk = pendingDistance * qty + config.brokeragePerOrder * 2 + config.slippagePointsPerSide * 2 * qty
+                    if (fill > pendingDistance && risk <= config.riskPerTrade) {
+                        position = signal.copy(premium = fill, stop = fill - pendingDistance, target = fill + pendingDistance)
+                        positionDate = date
+                    } else rejected++
+                }
+                pending = null
+            }
             val open = position
             if (open != null) {
                 // Both CE and PE are bought options: premium risk is always below entry.
@@ -99,7 +115,7 @@ object BacktestEngine {
                 val target = opt.candle.high >= open.target
                 if (move || target || timeExit) {
                     val exit = when {
-                        move -> open.stop
+                        move -> minOf(open.stop, opt.candle.open) // gap through stop fills at the open
                         target -> open.target
                         else -> opt.candle.close
                     }.coerceAtLeast(0.05)
@@ -125,14 +141,15 @@ object BacktestEngine {
                 time > LocalTime.of(14, 45)) continue
             val signalCloseTime = opt.candle.time.plusMinutes(3)
             val spot5Index = spot5.indexOfLast { it.candle.time.plusMinutes(5) <= signalCloseTime }
+            if (i < WARMUP || spot5Index < WARMUP) continue // EMA34 not formed yet
             val spot3At = spot3ByTime[opt.candle.time] ?: continue
             val prev5 = spot5.getOrNull(spot5Index - 1) ?: continue
             val now5 = spot5.getOrNull(spot5Index) ?: continue
             val prevOpt = option3[i - 1]
             val bullish = now5.candle.close > now5.emaHigh && now5.emaHigh > prev5.emaHigh &&
-                now5.emaLow > prev5.emaLow && now5.candle.close > now5.vwap
+                now5.emaLow > prev5.emaLow && (now5.vwap == null || now5.candle.close > now5.vwap)
             val bearish = now5.candle.close < now5.emaLow && now5.emaHigh < prev5.emaHigh &&
-                now5.emaLow < prev5.emaLow && now5.candle.close < now5.vwap
+                now5.emaLow < prev5.emaLow && (now5.vwap == null || now5.candle.close < now5.vwap)
             val reclaim = spot3At.candle.close > spot3At.emaHigh && spot3At.candle.low <= spot3At.emaHigh
             val reject = spot3At.candle.close < spot3At.emaLow && spot3At.candle.high >= spot3At.emaLow
             val premiumBreak = opt.candle.close > opt.emaHigh &&
@@ -143,13 +160,8 @@ object BacktestEngine {
             if (optionType.isNotBlank() && optionType != side) { rejected++; continue }
             val rawStopDistance = opt.candle.close - opt.emaLow
             val stopDistance = minOf(config.maxStopPoints, maxOf(1.0, rawStopDistance))
-            val stop = opt.candle.close - stopDistance
-            val target = opt.candle.close + stopDistance
-            val riskQty = config.lotSize * config.lots
-            val estimatedCosts = config.brokeragePerOrder * 2 + config.slippagePointsPerSide * 2 * riskQty
-            if (stop <= 0 || target <= 0 || stopDistance * riskQty + estimatedCosts > config.riskPerTrade) { rejected++; continue }
-            position = Candidate(opt.candle.time.plusMinutes(3).toString(), side, opt.candle.close, stop, target)
-            positionDate = date
+            pending = Candidate(signalCloseTime.toString(), side, 0.0, 0.0, 0.0)
+            pendingDistance = stopDistance
         }
 
         if (position != null && option3.isNotEmpty()) {
